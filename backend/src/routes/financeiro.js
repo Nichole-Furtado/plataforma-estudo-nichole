@@ -110,6 +110,26 @@ router.delete('/fixed-expenses/:id', async (req, res) => {
   res.json({ fixedExpenses: getFixedExpenses() });
 });
 
+// ── Dinheiro guardado: histórico ───────────────────────────────────────────────
+
+// Quanto foi guardado em cada mês, de todos os meses que existem.
+// O guardado se acumula: é com isso que a tela sabe quanto tem na conta hoje.
+// Fica antes de "/:yearMonth" só por organização — o caminho tem duas partes,
+// então aquela rota não pegaria esta de todo jeito.
+router.get('/resumo/guardado', (_req, res) => {
+  const porMes = {};
+  Object.keys(financeiro()).forEach((ym) => {
+    if (!/^\d{4}-\d{2}$/.test(ym)) return; // pula _fixed e _fixedExpenses
+    const mes = financeiro()[ym];
+    if (!mes || Array.isArray(mes) || typeof mes !== 'object') return;
+    const total = (mes.saved || [])
+      .filter((e) => e.active !== false)
+      .reduce((s, e) => s + (e.value || 0), 0);
+    if (total) porMes[ym] = total;
+  });
+  res.json({ porMes });
+});
+
 // ── Lançamentos mensais ────────────────────────────────────────────────────────
 
 router.get('/:yearMonth', (req, res) => {

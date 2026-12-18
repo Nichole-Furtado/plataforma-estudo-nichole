@@ -7,6 +7,7 @@ import {
   fetchFinanceiro, addFinanceiroEntry, updateFinanceiroEntry, removeFinanceiroEntry,
   fetchRendasFixas, addRendaFixa, updateRendaFixa, removeRendaFixa,
   fetchGastosFixos, addGastoFixo, updateGastoFixo, removeGastoFixo,
+  fetchGuardadoHistorico,
 } from '@/lib/api';
 
 const MONTH_NAMES = [
@@ -140,6 +141,9 @@ export default function FinanceiroPage() {
   const [incomes, setIncomes] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [saved, setSaved] = useState([]);
+  // Quanto foi guardado em cada mês, desde sempre. O guardado não zera na
+  // virada do mês: ele fica na conta, então o saldo precisa dele inteiro.
+  const [guardadoPorMes, setGuardadoPorMes] = useState({});
   const [fixedIncomes, setFixedIncomes] = useState([]);
   const [fixedExpenses, setFixedExpenses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -154,16 +158,18 @@ export default function FinanceiroPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, fixed, fixedExp] = await Promise.all([
+      const [data, fixed, fixedExp, guardado] = await Promise.all([
         fetchFinanceiro(yearMonth),
         fetchRendasFixas(),
         fetchGastosFixos(),
+        fetchGuardadoHistorico().catch(() => ({ porMes: {} })),
       ]);
       setIncomes(data.incomes || []);
       setExpenses(data.expenses || []);
       setSaved(data.saved || []);
       setFixedIncomes(fixed || []);
       setFixedExpenses(fixedExp || []);
+      setGuardadoPorMes(guardado.porMes || {});
     } catch (err) {
       console.error('Erro ao carregar financeiro:', err);
     } finally {
@@ -205,6 +211,8 @@ export default function FinanceiroPage() {
     setIncomes(data.incomes || []);
     setExpenses(data.expenses || []);
     setSaved(data.saved || []);
+    // Mexeu num guardado: o acumulado muda junto.
+    fetchGuardadoHistorico().then((g) => setGuardadoPorMes(g.porMes || {})).catch(() => {});
     loadFuture();
   };
 
@@ -244,9 +252,14 @@ export default function FinanceiroPage() {
   const totalIncome = totalFixed + incomes.filter(e => e.active !== false).reduce((s, e) => s + (e.value || 0), 0);
   const totalExpense = totalFixedExp + expenses.filter(e => e.active !== false).reduce((s, e) => s + (e.value || 0), 0);
   const totalSaved = sumActive(saved);
-  const balance = totalIncome - totalExpense;
-  // O que sobra depois de separar o dinheiro guardado.
-  const livre = balance - totalSaved;
+  // Tudo que já foi guardado até o mês aberto, meses anteriores inclusive.
+  const guardadoAcumulado = Object.entries(guardadoPorMes)
+    .filter(([ym]) => ym <= yearMonth)
+    .reduce((s, [, v]) => s + v, 0);
+  // Movimento do mês: o que entrou menos o que saiu.
+  const movimento = totalIncome - totalExpense;
+  // Saldo = quanto tem na conta: o movimento do mês mais o que está guardado.
+  const balance = movimento + guardadoAcumulado;
   const spentPct = totalIncome > 0 ? Math.min(100, Math.round((totalExpense / totalIncome) * 100)) : 0;
 
   return (
@@ -270,13 +283,16 @@ export default function FinanceiroPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <SummaryCard label="Renda Total" value={brl(totalIncome)} Icon={TrendingUp} color="var(--success)" delay={0} />
         <SummaryCard label="Gastos Totais" value={brl(totalExpense)} Icon={TrendingDown} color="var(--error)" delay={70} />
-        <SummaryCard label="Guardado" value={brl(totalSaved)} Icon={PiggyBank} color="var(--accent)" delay={105}
-          hint={totalSaved > 0 ? `Sobra: ${brl(livre)}` : null} />
+        <SummaryCard label="Guardado" value={brl(guardadoAcumulado)} Icon={PiggyBank} color="var(--accent)" delay={105}
+          hint={totalSaved > 0 ? `Neste mês: ${brl(totalSaved)}` : 'Acumulado de todos os meses'} />
         <SummaryCard
           label="Saldo"
           value={brl(balance)}
           Icon={Scale}
           color={balance >= 0 ? 'var(--success)' : 'var(--error)'}
+          hint={guardadoAcumulado > 0
+            ? `${brl(movimento)} do mês + ${brl(guardadoAcumulado)} já guardados`
+            : null}
           delay={140}
         />
       </div>
@@ -307,6 +323,7 @@ export default function FinanceiroPage() {
         loading={futureLoading}
         fixedIncome={totalFixed}
         fixedExpense={totalFixedExp}
+        guardadoAcumulado={guardadoAcumulado}
         horizon={horizon}
         onHorizonChange={setHorizon}
         delay={190}
@@ -547,7 +564,7 @@ function FixedEntryRow({ entry, color, striped, onUpdate, onRemove }) {
 
 const HORIZONS = [6, 12, 24];
 
-function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, onHorizonChange, delay = 0 }) {
+function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, guardadoAcumulado = 0, horizon, onHorizonChange, delay = 0 }) {
   const [open, setOpen] = useState(true);
 
   // Corta nos meses do fim que não têm nenhum lançamento — sobraria só o valor
@@ -558,7 +575,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
 
   // Os fixos se repetem todo mês, então entram em cada linha da projeção.
   // incomeVar / expenseVar = só os lançamentos avulsos daquele mês.
-  const rows = visible.map((m) => {
+  const rows = visible.map((m, i) => {
     const income = m.income + fixedIncome;
     const expense = m.expense + fixedExpense;
     return {
@@ -568,17 +585,21 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
       income,
       expense,
       saved: m.saved || 0,
-      balance: income - expense,
-      // Saldo já separando o que foi guardado: é o dinheiro que fica solto.
-      livre: income - expense - (m.saved || 0),
+      // O guardado acumulado é um só e já está na conta: entra no mês atual
+      // (a primeira linha) e não se repete nos meses seguintes.
+      balance: income - expense + (i === 0 ? guardadoAcumulado : 0),
+      movimento: income - expense,
     };
   });
 
   const totalExpense = rows.reduce((s, r) => s + r.expense, 0);
   const totalIncome = rows.reduce((s, r) => s + r.income, 0);
-  const balance = totalIncome - totalExpense;
+  const balance = rows.reduce((s, r) => s + r.balance, 0);
   const maxExpense = rows.reduce((max, r) => Math.max(max, r.expense), 0);
-  const totalSaved = rows.reduce((s, r) => s + r.saved, 0);
+  // O guardado do mês atual já está dentro do acumulado; o dos meses
+  // seguintes ainda vai entrar.
+  const guardadoFuturo = rows.slice(1).reduce((s, r) => s + r.saved, 0);
+  const guardadoFinal = guardadoAcumulado + guardadoFuturo;
 
   const totalIncomeFixed = fixedIncome * rows.length;
   const totalIncomeVar = rows.reduce((s, r) => s + r.incomeVar, 0);
@@ -661,14 +682,15 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                 <p className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)] mb-1">
                   Dinheiro guardado
                 </p>
-                <p className="text-xl font-bold tabular-nums" style={{ color: 'var(--accent)' }}>{brl(totalSaved)}</p>
+                <p className="text-xl font-bold tabular-nums" style={{ color: 'var(--accent)' }}>{brl(guardadoFinal)}</p>
                 <div className="mt-2 space-y-0.5">
                   <div className="flex justify-between text-xs">
-                    <span className="text-[var(--text-secondary)]">Sobra depois de guardar</span>
-                    <span className="tabular-nums"
-                      style={{ color: balance - totalSaved >= 0 ? 'var(--text-primary)' : 'var(--error)' }}>
-                      {brl(balance - totalSaved)}
-                    </span>
+                    <span className="text-[var(--text-secondary)]">Já guardado</span>
+                    <span className="tabular-nums">{brl(guardadoAcumulado)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[var(--text-secondary)]">A guardar no período</span>
+                    <span className="tabular-nums">{brl(guardadoFuturo)}</span>
                   </div>
                 </div>
               </div>
@@ -680,6 +702,14 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                   style={{ color: balance >= 0 ? 'var(--success)' : 'var(--error)' }}>
                   {brl(balance)}
                 </p>
+                {guardadoAcumulado > 0 && (
+                  <div className="mt-2 space-y-0.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--text-secondary)]">Já guardado, dentro do saldo</span>
+                      <span className="tabular-nums" style={{ color: 'var(--accent)' }}>{brl(guardadoAcumulado)}</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -762,9 +792,11 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                       {brl(r.expense)}
                     </span>
                     <span className="w-[92px] shrink-0 text-right text-sm font-semibold tabular-nums hidden md:block"
-                      style={{ color: r.saved > 0 ? 'var(--accent)' : 'var(--text-secondary)' }}
-                      title={r.saved > 0 ? `Sobra depois de guardar: ${brl(r.livre)}` : 'Nada guardado neste mês'}>
-                      {brl(r.saved)}
+                      style={{ color: (i === 0 ? guardadoAcumulado : r.saved) > 0 ? 'var(--accent)' : 'var(--text-secondary)' }}
+                      title={i === 0
+                        ? `Tudo que já está guardado${r.saved > 0 ? `, incluindo ${brl(r.saved)} deste mês` : ''}`
+                        : (r.saved > 0 ? 'Guardado neste mês' : 'Nada guardado neste mês')}>
+                      {brl(i === 0 ? guardadoAcumulado : r.saved)}
                     </span>
                     <span className="w-[92px] shrink-0 text-right text-sm font-semibold tabular-nums hidden sm:block"
                       style={{ color: r.balance >= 0 ? 'var(--success)' : 'var(--error)' }}>
@@ -802,7 +834,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                 </span>
                 <span className="w-[92px] shrink-0 text-right text-sm font-bold tabular-nums hidden md:block"
                   style={{ color: 'var(--accent)' }}>
-                  {brl(totalSaved)}
+                  {brl(guardadoFinal)}
                 </span>
                 <span className="w-[92px] shrink-0 text-right text-sm font-bold tabular-nums hidden sm:block"
                   style={{ color: balance >= 0 ? 'var(--success)' : 'var(--error)' }}>
@@ -831,7 +863,7 @@ function SummaryCard({ label, value, Icon, color, hint = null, delay = 0 }) {
           <p className="text-xs uppercase tracking-wider text-[var(--text-secondary)] mb-0.5">{label}</p>
           <p className="text-2xl font-bold tabular-nums truncate" style={{ color }}>{value}</p>
           {hint && (
-            <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>{hint}</p>
+            <p className="text-[11px] mt-0.5 leading-tight" style={{ color: 'var(--text-secondary)' }}>{hint}</p>
           )}
         </div>
       </div>

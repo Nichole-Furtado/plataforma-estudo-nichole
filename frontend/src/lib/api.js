@@ -156,6 +156,11 @@ export async function updateFinanceiroEntry(yearMonth, id, data) {
   });
 }
 
+// Quanto foi guardado em cada mês ({ porMes: { '2026-12': 500, ... } }).
+export async function fetchGuardadoHistorico() {
+  return apiFetch('/api/financeiro/resumo/guardado');
+}
+
 // Parcelado remove o grupo inteiro; apenasEste=true remove só a parcela do mês.
 export async function removeFinanceiroEntry(yearMonth, id, apenasEste = false) {
   const query = apenasEste ? '?apenasEste=1' : '';
