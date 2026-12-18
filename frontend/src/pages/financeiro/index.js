@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ChevronLeft, ChevronRight, TrendingUp, TrendingDown, Scale,
-  Plus, Pencil, Trash2, Check, X, Inbox, CreditCard, Pin, CalendarDays,
+  Plus, Pencil, Trash2, Check, X, Inbox, CreditCard, Pin, CalendarDays, PiggyBank,
 } from 'lucide-react';
 import {
   fetchFinanceiro, addFinanceiroEntry, updateFinanceiroEntry, removeFinanceiroEntry,
@@ -139,6 +139,7 @@ export default function FinanceiroPage() {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [incomes, setIncomes] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [saved, setSaved] = useState([]);
   const [fixedIncomes, setFixedIncomes] = useState([]);
   const [fixedExpenses, setFixedExpenses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -160,6 +161,7 @@ export default function FinanceiroPage() {
       ]);
       setIncomes(data.incomes || []);
       setExpenses(data.expenses || []);
+      setSaved(data.saved || []);
       setFixedIncomes(fixed || []);
       setFixedExpenses(fixedExp || []);
     } catch (err) {
@@ -178,16 +180,18 @@ export default function FinanceiroPage() {
     try {
       const months = Array.from({ length: horizon }, (_, i) => addMonths(yearMonth, i));
       const results = await Promise.all(
-        months.map((ym) => fetchFinanceiro(ym).catch(() => ({ incomes: [], expenses: [] })))
+        months.map((ym) => fetchFinanceiro(ym).catch(() => ({ incomes: [], expenses: [], saved: [] })))
       );
       setFuture(
         months.map((ym, i) => ({
           yearMonth: ym,
           income: sumActive(results[i].incomes),
           expense: sumActive(results[i].expenses),
+          saved: sumActive(results[i].saved),
           parcelas: (results[i].expenses || []).filter((e) => (e.parcelas || 1) > 1).length,
           // Quantos lançamentos avulsos o mês tem (sem contar os fixos).
-          entries: (results[i].incomes || []).length + (results[i].expenses || []).length,
+          entries: (results[i].incomes || []).length + (results[i].expenses || []).length
+            + (results[i].saved || []).length,
         }))
       );
     } finally {
@@ -200,6 +204,7 @@ export default function FinanceiroPage() {
   const applyData = (data) => {
     setIncomes(data.incomes || []);
     setExpenses(data.expenses || []);
+    setSaved(data.saved || []);
     loadFuture();
   };
 
@@ -238,7 +243,10 @@ export default function FinanceiroPage() {
   const totalFixedExp = fixedExpenses.filter(e => e.active !== false).reduce((s, e) => s + (e.value || 0), 0);
   const totalIncome = totalFixed + incomes.filter(e => e.active !== false).reduce((s, e) => s + (e.value || 0), 0);
   const totalExpense = totalFixedExp + expenses.filter(e => e.active !== false).reduce((s, e) => s + (e.value || 0), 0);
+  const totalSaved = sumActive(saved);
   const balance = totalIncome - totalExpense;
+  // O que sobra depois de separar o dinheiro guardado.
+  const livre = balance - totalSaved;
   const spentPct = totalIncome > 0 ? Math.min(100, Math.round((totalExpense / totalIncome) * 100)) : 0;
 
   return (
@@ -259,9 +267,11 @@ export default function FinanceiroPage() {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <SummaryCard label="Renda Total" value={brl(totalIncome)} Icon={TrendingUp} color="var(--success)" delay={0} />
         <SummaryCard label="Gastos Totais" value={brl(totalExpense)} Icon={TrendingDown} color="var(--error)" delay={70} />
+        <SummaryCard label="Guardado" value={brl(totalSaved)} Icon={PiggyBank} color="var(--accent)" delay={105}
+          hint={totalSaved > 0 ? `Sobra: ${brl(livre)}` : null} />
         <SummaryCard
           label="Saldo"
           value={brl(balance)}
@@ -367,6 +377,22 @@ export default function FinanceiroPage() {
             onRemove={handleRemove}
             delay={290}
           />
+          <div className="lg:col-span-2">
+          <EntrySection
+            title="Dinheiro Guardado"
+            Icon={PiggyBank}
+            accent="var(--accent)"
+            type="saved"
+            entries={saved}
+            total={totalSaved}
+            temFixos={false}
+            placeholder="Ex: Reserva de emergência, Poupança, Viagem..."
+            onAdd={handleAdd}
+            onUpdate={handleUpdate}
+            onRemove={handleRemove}
+            delay={360}
+          />
+          </div>
         </div>
       )}
     </div>
@@ -541,7 +567,10 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
       expenseVar: m.expense,
       income,
       expense,
+      saved: m.saved || 0,
       balance: income - expense,
+      // Saldo já separando o que foi guardado: é o dinheiro que fica solto.
+      livre: income - expense - (m.saved || 0),
     };
   });
 
@@ -549,6 +578,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
   const totalIncome = rows.reduce((s, r) => s + r.income, 0);
   const balance = totalIncome - totalExpense;
   const maxExpense = rows.reduce((max, r) => Math.max(max, r.expense), 0);
+  const totalSaved = rows.reduce((s, r) => s + r.saved, 0);
 
   const totalIncomeFixed = fixedIncome * rows.length;
   const totalIncomeVar = rows.reduce((s, r) => s + r.incomeVar, 0);
@@ -594,7 +624,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
         ) : (
           <>
             {/* Totais do período */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-soft)]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-soft)]">
               <div className="px-5 py-4">
                 <p className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)] mb-1">
                   Receitas previstas
@@ -624,6 +654,21 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                   <div className="flex justify-between text-xs">
                     <span className="text-[var(--text-secondary)]">Gastos avulsos</span>
                     <span className="tabular-nums">{brl(totalExpenseVar)}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="px-5 py-4">
+                <p className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)] mb-1">
+                  Dinheiro guardado
+                </p>
+                <p className="text-xl font-bold tabular-nums" style={{ color: 'var(--accent)' }}>{brl(totalSaved)}</p>
+                <div className="mt-2 space-y-0.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[var(--text-secondary)]">Sobra depois de guardar</span>
+                    <span className="tabular-nums"
+                      style={{ color: balance - totalSaved >= 0 ? 'var(--text-primary)' : 'var(--error)' }}>
+                      {brl(balance - totalSaved)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -666,6 +711,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                 <span className="w-[86px] shrink-0 text-right hidden lg:block" style={{ color: 'var(--error)' }}>Gasto fixo</span>
                 <span className="w-[86px] shrink-0 text-right hidden lg:block" style={{ color: 'var(--error)' }}>Gastos</span>
                 <span className="w-[92px] shrink-0 text-right font-semibold" style={{ color: 'var(--error)' }}>Despesa</span>
+                <span className="w-[92px] shrink-0 text-right hidden md:block font-semibold" style={{ color: 'var(--accent)' }}>Guardado</span>
                 <span className="w-[92px] shrink-0 text-right hidden sm:block text-[var(--text-secondary)]">Saldo</span>
               </div>
 
@@ -715,6 +761,11 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                       style={{ color: 'var(--error)' }}>
                       {brl(r.expense)}
                     </span>
+                    <span className="w-[92px] shrink-0 text-right text-sm font-semibold tabular-nums hidden md:block"
+                      style={{ color: r.saved > 0 ? 'var(--accent)' : 'var(--text-secondary)' }}
+                      title={r.saved > 0 ? `Sobra depois de guardar: ${brl(r.livre)}` : 'Nada guardado neste mês'}>
+                      {brl(r.saved)}
+                    </span>
                     <span className="w-[92px] shrink-0 text-right text-sm font-semibold tabular-nums hidden sm:block"
                       style={{ color: r.balance >= 0 ? 'var(--success)' : 'var(--error)' }}>
                       {brl(r.balance)}
@@ -749,6 +800,10 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
                   style={{ color: 'var(--error)' }}>
                   {brl(totalExpense)}
                 </span>
+                <span className="w-[92px] shrink-0 text-right text-sm font-bold tabular-nums hidden md:block"
+                  style={{ color: 'var(--accent)' }}>
+                  {brl(totalSaved)}
+                </span>
                 <span className="w-[92px] shrink-0 text-right text-sm font-bold tabular-nums hidden sm:block"
                   style={{ color: balance >= 0 ? 'var(--success)' : 'var(--error)' }}>
                   {brl(balance)}
@@ -764,7 +819,7 @@ function ProjectionPanel({ months, loading, fixedIncome, fixedExpense, horizon, 
 
 // ── Summary Card ───────────────────────────────────────────────────────────────
 
-function SummaryCard({ label, value, Icon, color, delay = 0 }) {
+function SummaryCard({ label, value, Icon, color, hint = null, delay = 0 }) {
   return (
     <div className="card-surface hover-lift rounded-xl p-5 relative overflow-hidden fade-in-up" style={{ animationDelay: `${delay}ms` }}>
       <span className="absolute inset-x-0 top-0 h-[3px]" style={{ background: color }} />
@@ -775,6 +830,9 @@ function SummaryCard({ label, value, Icon, color, delay = 0 }) {
         <div className="min-w-0">
           <p className="text-xs uppercase tracking-wider text-[var(--text-secondary)] mb-0.5">{label}</p>
           <p className="text-2xl font-bold tabular-nums truncate" style={{ color }}>{value}</p>
+          {hint && (
+            <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>{hint}</p>
+          )}
         </div>
       </div>
     </div>
@@ -783,7 +841,7 @@ function SummaryCard({ label, value, Icon, color, delay = 0 }) {
 
 // ── Entry Section (lançamentos mensais) ────────────────────────────────────────
 
-function EntrySection({ title, Icon, accent, type, entries, total, fixedTotal = 0, fixedLabel = 'Fixos', placeholder, onAdd, onUpdate, onRemove, delay = 0 }) {
+function EntrySection({ title, Icon, accent, type, entries, total, fixedTotal = 0, fixedLabel = 'Fixos', temFixos = true, placeholder, onAdd, onUpdate, onRemove, delay = 0 }) {
   const [desc, setDesc] = useState('');
   const [val, setVal] = useState('');
   const [parcelas, setParcelas] = useState('');
@@ -893,17 +951,21 @@ function EntrySection({ title, Icon, accent, type, entries, total, fixedTotal = 
 
       {/* Resumo do mês */}
       <div className="px-5 py-4 border-t border-[var(--border-soft)] bg-[var(--bg-subtle)]/40">
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-[var(--text-secondary)]">Avulsos do mês</span>
-          <span className="tabular-nums font-medium">{brl(total)}</span>
-        </div>
-        <div className="flex items-center justify-between text-sm mt-1.5">
-          <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
-            <Pin size={11} className="opacity-50" /> {fixedLabel}
-          </span>
-          <span className="tabular-nums font-medium">{brl(fixedTotal)}</span>
-        </div>
-        <div className="flex items-center justify-between mt-2.5 pt-2.5 border-t border-[var(--border-soft)]">
+        {temFixos && (
+          <>
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-[var(--text-secondary)]">Avulsos do mês</span>
+              <span className="tabular-nums font-medium">{brl(total)}</span>
+            </div>
+            <div className="flex items-center justify-between text-sm mt-1.5">
+              <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
+                <Pin size={11} className="opacity-50" /> {fixedLabel}
+              </span>
+              <span className="tabular-nums font-medium">{brl(fixedTotal)}</span>
+            </div>
+          </>
+        )}
+        <div className={`flex items-center justify-between ${temFixos ? 'mt-2.5 pt-2.5 border-t border-[var(--border-soft)]' : ''}`}>
           <span className="text-sm font-semibold">Total do mês</span>
           <span className="text-lg font-bold tabular-nums" style={{ color: accent }}>{brl(grandTotal)}</span>
         </div>

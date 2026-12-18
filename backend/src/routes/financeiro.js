@@ -4,10 +4,16 @@ const { state, persist } = require('../state');
 
 const financeiro = () => state.financeiro;
 
+// As três listas de um mês. "saved" é o dinheiro guardado: sai do bolso no mês,
+// mas não é gasto — por isso vive numa lista própria, e não dentro de expenses.
+const LISTAS = ['incomes', 'expenses', 'saved'];
+
 function getMonth(yearMonth) {
   if (!financeiro()[yearMonth]) {
-    financeiro()[yearMonth] = { incomes: [], expenses: [] };
+    financeiro()[yearMonth] = { incomes: [], expenses: [], saved: [] };
   }
+  // Mês criado antes do dinheiro guardado existir: ganha a lista agora.
+  if (!Array.isArray(financeiro()[yearMonth].saved)) financeiro()[yearMonth].saved = [];
   return financeiro()[yearMonth];
 }
 
@@ -107,15 +113,17 @@ router.delete('/fixed-expenses/:id', async (req, res) => {
 // ── Lançamentos mensais ────────────────────────────────────────────────────────
 
 router.get('/:yearMonth', (req, res) => {
-  const data = financeiro()[req.params.yearMonth] || { incomes: [], expenses: [] };
-  res.json(data);
+  const mes = financeiro()[req.params.yearMonth];
+  if (!mes) return res.json({ incomes: [], expenses: [], saved: [] });
+  res.json({ incomes: mes.incomes || [], expenses: mes.expenses || [], saved: mes.saved || [] });
 });
 
 router.put('/:yearMonth', async (req, res) => {
-  const { incomes, expenses } = req.body;
+  const { incomes, expenses, saved } = req.body;
   financeiro()[req.params.yearMonth] = {
     incomes: Array.isArray(incomes) ? incomes : [],
     expenses: Array.isArray(expenses) ? expenses : [],
+    saved: Array.isArray(saved) ? saved : [],
   };
   await persist('financeiro');
   res.json({ message: 'Planilha salva', data: financeiro()[req.params.yearMonth] });
@@ -123,8 +131,11 @@ router.put('/:yearMonth', async (req, res) => {
 
 router.post('/:yearMonth/entry', async (req, res) => {
   const { type, description, value, parcelas, parcelaAtual } = req.body;
-  if (type !== 'income' && type !== 'expense')
-    return res.status(400).json({ error: 'Tipo deve ser "income" ou "expense"' });
+  // income = renda, expense = gasto, saved = dinheiro guardado.
+  const LISTA_DO_TIPO = { income: 'incomes', expense: 'expenses', saved: 'saved' };
+  const lista = LISTA_DO_TIPO[type];
+  if (!lista)
+    return res.status(400).json({ error: 'Tipo deve ser "income", "expense" ou "saved"' });
   if (!description || !description.trim())
     return res.status(400).json({ error: 'Descrição é obrigatória' });
 
@@ -142,14 +153,13 @@ router.post('/:yearMonth/entry', async (req, res) => {
     active: true,
     ...(totalParcelas > 1 ? { parcelas: totalParcelas, parcelaAtual: parcelaAtualNum, grupoId } : {}),
   };
-  (type === 'income' ? month.incomes : month.expenses).push(entry);
+  month[lista].push(entry);
 
   if (totalParcelas > 1) {
-    const list = type === 'income' ? 'incomes' : 'expenses';
     for (let i = parcelaAtualNum + 1; i <= totalParcelas; i++) {
       const futureYearMonth = addMonths(req.params.yearMonth, i - parcelaAtualNum);
       const futureMonth = getMonth(futureYearMonth);
-      futureMonth[list].push({
+      futureMonth[lista].push({
         id: makeId(),
         description: desc,
         value: val,
@@ -171,7 +181,7 @@ router.patch('/:yearMonth/entry/:id', async (req, res) => {
   const month = financeiro()[yearMonth];
   if (!month) return res.status(404).json({ error: 'Mês não encontrado' });
 
-  const entry = [...month.incomes, ...month.expenses].find((e) => e.id === id);
+  const entry = LISTAS.flatMap((l) => month[l] || []).find((e) => e.id === id);
   if (!entry) return res.status(404).json({ error: 'Lançamento não encontrado' });
 
   if (description !== undefined) entry.description = String(description).trim();
@@ -189,7 +199,7 @@ router.patch('/:yearMonth/entry/:id', async (req, res) => {
       const monthData = financeiro()[ym];
       if (!monthData || typeof monthData !== 'object') return;
 
-      ['incomes', 'expenses'].forEach((list) => {
+      LISTAS.forEach((list) => {
         if (!Array.isArray(monthData[list])) return;
 
         // Remove parcelas que ultrapassam o novo total (ex: 8/7, 9/7, 10/7)
@@ -223,7 +233,7 @@ router.delete('/:yearMonth/entry/:id', async (req, res) => {
   const month = financeiro()[yearMonth];
   if (!month) return res.status(404).json({ error: 'Mês não encontrado' });
 
-  const entry = [...(month.incomes || []), ...(month.expenses || [])].find((e) => e.id === id);
+  const entry = LISTAS.flatMap((l) => month[l] || []).find((e) => e.id === id);
   const grupoId = entry?.grupoId;
   const apenasEste = req.query.apenasEste === '1';
 
@@ -237,7 +247,7 @@ router.delete('/:yearMonth/entry/:id', async (req, res) => {
       if (!monthData || Array.isArray(monthData) || typeof monthData !== 'object') return;
 
       let removidosNoMes = 0;
-      ['incomes', 'expenses'].forEach((list) => {
+      LISTAS.forEach((list) => {
         if (!Array.isArray(monthData[list])) return;
         const before = monthData[list].length;
         monthData[list] = monthData[list].filter((e) => e.grupoId !== grupoId);
@@ -247,10 +257,10 @@ router.delete('/:yearMonth/entry/:id', async (req, res) => {
       removed += removidosNoMes;
     });
   } else {
-    const before = (month.incomes || []).length + (month.expenses || []).length;
-    month.incomes = (month.incomes || []).filter((e) => e.id !== id);
-    month.expenses = (month.expenses || []).filter((e) => e.id !== id);
-    removed = before - (month.incomes.length + month.expenses.length);
+    const conta = () => LISTAS.reduce((s, l) => s + (month[l] || []).length, 0);
+    const before = conta();
+    LISTAS.forEach((l) => { month[l] = (month[l] || []).filter((e) => e.id !== id); });
+    removed = before - conta();
     meses = removed > 0 ? 1 : 0;
   }
 
@@ -260,7 +270,7 @@ router.delete('/:yearMonth/entry/:id', async (req, res) => {
     removed,
     meses,
     grupo: Boolean(grupoId) && !apenasEste,
-    data: financeiro()[yearMonth] || { incomes: [], expenses: [] },
+    data: financeiro()[yearMonth] || { incomes: [], expenses: [], saved: [] },
   });
 });
 
